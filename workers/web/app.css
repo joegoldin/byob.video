@@ -103,6 +103,15 @@ html[data-byob-extension] .byob-no-ext { display: none !important; }
   overflow: hidden;
 }
 
+.player-placeholder { container-type: size; }
+@container (max-height: 300px) {
+  .player-preview { gap: 0.25rem; }
+  .player-preview [data-preview-image] img { width: 3.5rem; height: 2rem; }
+  .player-preview [data-preview-image] svg { width: 2rem; height: 2rem; }
+  .player-preview [data-preview-title] { -webkit-line-clamp: 1; }
+  .player-placeholder > .alert, .player-placeholder .alert { margin-top: 0.5rem; padding: 0.5rem 0.75rem; }
+}
+
 /* Roulette preview-card entrance */
 @keyframes byobPreviewIn {
   from { opacity: 0; transform: translateY(10px) scale(0.95); }

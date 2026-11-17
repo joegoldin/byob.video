@@ -21,7 +21,8 @@ let worker, browser, media;
 let logs = '';
 try {
   await writeFile(join(temp, '.env'), `TOKEN_SECRET=${randomBytes(32).toString('base64url')}\n`, { mode: 0o600 });
-  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=160x90:r=10', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono', '-t', '60', '-c:v', 'libvpx', '-g', '10', '-b:v', '40k', '-c:a', 'libopus', join(temp, 'fixture.webm')]);
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=160x90:r=10', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono', '-t', '180', '-c:v', 'libvpx', '-g', '10', '-b:v', '40k', '-c:a', 'libopus', join(temp, 'fixture.webm')]);
+  // Leave headroom for popup/autoplay UI tests without naturally ending the queue.
   const video = await readFile(join(temp, 'fixture.webm'));
   media = createServer((request, response) => {
     const headers = { 'Content-Type': 'video/webm', 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': 'bytes' };
@@ -55,6 +56,7 @@ try {
   console.log(`Browser: ${engine} ${browser.version()}`);
   const errors = [];
   const contexts = await Promise.all([browser.newContext({ viewport: { width: 1280, height: 800 } }), browser.newContext({ viewport: { width: 390, height: 844 } })]);
+  for (const context of contexts) context.on('page', page => page.on('pageerror', error => errors.push(error.message)));
   for (const context of contexts) await context.addInitScript(() => {
     const descriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
     const trace = window.__mediaTrace = [];
@@ -204,11 +206,36 @@ try {
     mediaCheck.getByRole('button', { name: 'Reload player', exact: true }).press('Enter'),
   ]);
   console.log(`PASS: keyboard-accessible buffering/black-player recovery stays local; screenshots: ${recoveryScreenshots}`);
+  const previewFixture = await build({ stdin: { contents: `export { create } from './assets/js/players/extension.js'; export { mountPlayerPreview } from './assets/js/ui/player_preview.js';`, resolveDir: fileURLToPath(new URL('../../', import.meta.url)) }, bundle: true, format: 'iife', globalName: 'PreviewFixture', write: false });
+  await mediaCheck.addScriptTag({ content: previewFixture.outputFiles[0].text });
+  await mediaCheck.evaluate(() => {
+    const container = document.createElement('div');
+    container.id = 'external-preview-fixture';
+    container.style.cssText = 'position:relative;width:640px;max-width:100%;height:360px;background:var(--color-base-300)';
+    document.body.append(container);
+    const player = PreviewFixture.create(container, { onReady() {} }, {
+      title: '<img src=x onerror=alert(1)>', thumbnailUrl: 'javascript:alert(1)', url: 'https://video.test/movie',
+    });
+    window.externalPreviewFixture = player;
+  });
+  assert.equal(await mediaCheck.locator('#external-preview-fixture [data-preview-title]').innerText(), '<img src=x onerror=alert(1)>');
+  assert.equal(await mediaCheck.locator('#external-preview-fixture img').count(), 0, 'Shared preview must not render executable thumbnail URLs or HTML titles');
+  assert.equal(await mediaCheck.locator('#ext-status').innerText(), 'Waiting for external player...');
+  assert.equal(await mediaCheck.locator('#ext-install-btn-inline').isVisible(), true);
+  await mediaCheck.evaluate(origin => {
+    const container = document.createElement('div'); document.body.append(container);
+    const preview = PreviewFixture.mountPlayerPreview(container, { prefix: 'fixture', title: 'Preview title', thumbnailUrl: `${origin}/images/logo.svg` });
+    preview.updatePlayback({ status: 'Playing in pop-out window', position: 62, duration: 180 });
+  }, origin);
+  assert.equal(await mediaCheck.locator('#fixture-time-current').innerText(), '1:02');
+  assert.equal(await mediaCheck.locator('#fixture-time-duration').innerText(), '3:00');
+  assert.equal(await mediaCheck.locator('[data-preview-image] img').getAttribute('src'), `${origin}/images/logo.svg`);
+  await mediaCheck.evaluate(() => externalPreviewFixture.destroy());
+  console.log('PASS: shared external/pop-out preview escapes titles, validates thumbnails and formats the live timeline');
   await mediaCheck.close();
   const [alice, bob] = await Promise.all(contexts.map(context => context.newPage()));
   const traces = new Map(), references = new Map();
   for (const page of [alice, bob]) {
-    page.on('pageerror', error => errors.push(error.message));
     const trace = [], anchors = []; traces.set(page, trace); references.set(page, anchors);
     const recordFrame = (direction, message) => {
         const [, , , event, payload] = JSON.parse(String(message));
@@ -291,6 +318,10 @@ try {
     const theaterPlayer = await page.locator('#player').boundingBox();
     assert.equal(theaterPlayer.width, page.viewportSize().width);
     assert.equal(theaterPlayer.height, page.viewportSize().height);
+    if (theaterPlayer.y !== 0) {
+      await page.screenshot({ path: join(screenshots, 'theater-failure.png'), fullPage: true });
+      console.log('Theater layout diagnostics', JSON.stringify(await page.evaluate(() => ({ viewport: [innerWidth, innerHeight], scrollY, scrollHeight: document.documentElement.scrollHeight, sizer: document.getElementById('player-sizer').getBoundingClientRect().toJSON(), placeholder: { hidden: document.getElementById('popout-placeholder').hidden, display: getComputedStyle(document.getElementById('popout-placeholder')).display } }))));
+    }
     assert.equal(theaterPlayer.y, 0);
     assert.equal(await page.locator('#player').innerText(), `Paste a URL ${page === alice ? 'above' : 'below'} to start watching`);
     if (page === alice) {
@@ -442,6 +473,18 @@ try {
     document.querySelector('#player video').requestPictureInPicture = undefined;
     Object.defineProperty(window, 'documentPictureInPicture', { configurable: true, value: undefined });
   });
+  await contexts[0].addInitScript(() => {
+    // Firefox injects into an iframe's initial about:blank document before its URL changes.
+    if (window.parent === window && !window.opener) return;
+    const play = HTMLMediaElement.prototype.play;
+    let unlocked = false;
+    HTMLMediaElement.prototype.play = function () {
+      // That initial document is replaced, so do not attach the unlock listener to it.
+      if (navigator.userActivation.isActive && document.activeElement?.textContent === 'Start playback') unlocked = true;
+      if (!unlocked) return Promise.reject(new DOMException('Autoplay blocked for acceptance', 'NotAllowedError'));
+      return play.call(this);
+    };
+  });
   for (const closeInRoom of [true, false]) {
     const originalPlayer = await alice.locator('#player').boundingBox();
     const popupReady = alice.waitForEvent('popup');
@@ -449,8 +492,28 @@ try {
     const popup = await popupReady;
     const frame = popup.frameLocator('iframe');
     await frame.locator('#player video').waitFor();
-    await frame.locator('#player video').evaluate(video => video.play());
+    try { await frame.getByRole('group', { name: 'Playback recovery' }).waitFor(); }
+    catch (error) {
+      const diagnostics = await frame.locator('body').evaluate(() => {
+        const video = document.querySelector('video'), overlay = document.querySelector('.byob-click-to-play');
+        return { path: location.pathname, paused: video?.paused, time: video?.currentTime, ready: video?.readyState,
+          play: HTMLMediaElement.prototype.play.toString(),
+          overlay: overlay && { rect: overlay.getBoundingClientRect().toJSON(), display: getComputedStyle(overlay).display }, text: document.body.innerText };
+      });
+      throw new Error(`${error.message}; popup autoplay diagnostics: ${JSON.stringify(diagnostics)}; page errors: ${JSON.stringify(errors)}`);
+    }
+    assert.equal(await bob.locator('#player video').evaluate(video => video.paused), false, 'Blocked popup autoplay must not pause the room');
+    await frame.getByRole('button', { name: 'Autoplay help', exact: true }).click();
+    await frame.getByRole('heading', { name: 'Enable playback for this room' }).waitFor();
+    if (closeInRoom) await popup.screenshot({ path: join(screenshots, 'popout-autoplay-help.png') });
+    await frame.getByRole('button', { name: 'Got it', exact: true }).click();
+    await frame.getByRole('button', { name: 'Start playback', exact: true }).press('Enter');
+    await frame.getByRole('group', { name: 'Playback recovery' }).waitFor({ state: 'detached' });
+    assert.equal(await bob.locator('#player video').evaluate(video => video.paused), false, 'Local recovery must not change room playback');
     await alice.locator('#popout-placeholder').waitFor();
+    await alice.waitForFunction(() => document.getElementById('popout-time-duration').textContent === '3:00' && document.getElementById('popout-status').textContent.startsWith('Playing in pop-out'));
+    assert.ok(await alice.locator('#popout-preview [data-preview-title]').innerText());
+    assert.match(await alice.locator('#popout-status').innerText(), /Playing in pop-out/);
     const placeholder = await alice.locator('#popout-placeholder').boundingBox();
     assert.ok(Math.abs(placeholder.width - originalPlayer.width) < 1 && Math.abs(placeholder.height - originalPlayer.height) < 1, 'Placeholder retains the exact original player rectangle');
     await alice.locator('#theater-toggle').click();
@@ -461,6 +524,19 @@ try {
     await alice.setViewportSize({ width: 1100, height: 800 });
     const resizedPlaceholder = await alice.locator('#popout-placeholder').boundingBox();
     assert.ok(Math.abs(resizedPlaceholder.width / resizedPlaceholder.height - 16 / 9) < 0.01, 'Resized placeholder keeps the standard video aspect ratio');
+    await alice.setViewportSize({ width: 390, height: 844 });
+    try {
+      await alice.waitForFunction(() => {
+        const preview = document.getElementById('popout-placeholder');
+        return preview.scrollHeight <= preview.clientHeight + 1;
+      });
+    } catch (error) {
+      await alice.screenshot({ path: join(screenshots, 'popout-mobile-overflow.png'), fullPage: true });
+      throw new Error(`${error.message}; mobile preview: ${JSON.stringify(await alice.locator('#popout-placeholder').evaluate(preview => ({ height: preview.clientHeight, content: preview.scrollHeight, children: [...preview.querySelectorAll('.player-preview, .alert')].map(child => child.getBoundingClientRect().toJSON()) })))}`);
+    }
+    const mobilePlaceholder = await alice.locator('#popout-placeholder').boundingBox();
+    assert.ok(Math.abs(mobilePlaceholder.width / mobilePlaceholder.height - 16 / 9) < 0.01, 'Mobile preview retains the player aspect ratio');
+    if (closeInRoom) await alice.screenshot({ path: join(screenshots, 'popout-placeholder-mobile.png'), fullPage: true });
     await alice.setViewportSize({ width: 1280, height: 800 });
     assert.equal(await alice.locator('#player video').count(), 0, 'Only the pop-out should own a media player');
     assert.equal(await frame.locator('nav').count(), 0, 'The popup must contain only the player');
@@ -470,9 +546,11 @@ try {
       await alice.screenshot({ path: join(screenshots, 'popout-placeholder.png'), fullPage: true });
       await popup.screenshot({ path: join(screenshots, 'popout-player.png') });
     }
+    const progressBefore = Number.parseFloat(await alice.locator('#popout-progress-fill').evaluate(fill => fill.style.width));
     const before = await frame.locator('video').evaluate(video => video.currentTime);
     await popup.waitForTimeout(1200);
     assert.ok(await frame.locator('video').evaluate((video, before) => video.currentTime > before, before), 'Popup video keeps advancing');
+    assert.ok(Number.parseFloat(await alice.locator('#popout-progress-fill').evaluate(fill => fill.style.width)) > progressBefore, 'Room preview timeline advances with the popup');
     if (closeInRoom) await alice.locator('#popout-placeholder button').click();
     else await popup.close();
     await alice.locator('#player-sizer').waitFor();
@@ -483,6 +561,7 @@ try {
   }
   assert.equal(popoutSessions.length, 0, 'Pop-out views must reuse the existing room session, not join again');
   assert.ok((await alice.locator('#player').boundingBox()).width > 300, 'Restored player is sized after revealing its container');
+  console.log('PASS: popup autoplay refusal, shared help and keyboard click-to-play recovery remain local');
   console.log('PASS: player-only popup playback, same room connection, close control and browser-close recovery');
 
   console.log('PASS: both clients render attributed pause, resume and rate activity');

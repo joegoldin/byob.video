@@ -1,3 +1,4 @@
+import { mountPlayerPreview } from '../../assets/js/ui/player_preview.js';
 import { createPopout } from './popout.mjs';
 import { mountTheaterScroll } from './theater-scroll.mjs';
 import { RoomChannel } from './channel.mjs';
@@ -21,7 +22,7 @@ function theme(value) { document.documentElement.dataset.theme = value; save(loc
 theme(read(localStorage, 'phx:theme', 'dark'));
 window.addEventListener('storage', event => { if (event.key === 'phx:theme') document.documentElement.dataset.theme = event.newValue || 'dark'; });
 const roomId = location.pathname.match(/^\/room\/([a-z0-9]{1,16})\/?$/)?.[1];
-let channel, player, popout, poppedOut = false, rounds, statsHook, state, preview, previewTimer, previewEpoch = 0, comments, commentsVideo, sidebar = 'queue';
+let channel, player, popout, popoutPreview, poppedOut = false, rounds, statsHook, state, preview, previewTimer, previewEpoch = 0, comments, commentsVideo, sidebar = 'queue';
 const browserId = read(localStorage, 'byob_browser_id', crypto.randomUUID());
 save(localStorage, 'byob_browser_id', browserId);
 const usernamePreference = createUsernamePreference();
@@ -61,6 +62,18 @@ function selectVideoTab(tab) {
     button.classList.toggle('text-primary', name === tab);
   }
   updateComments();
+}
+function updatePopoutPreview() {
+  if (!poppedOut || !state) return;
+  const item = state.current_index == null ? null : state.queue[state.current_index];
+  popoutPreview.updateMedia({ title: item?.title || item?.url || 'Video player', thumbnailUrl: item?.thumbnail_url });
+  const hook = player.hook;
+  const waiting = hook.el.querySelector('.byob-click-to-play, .byob-join-ready');
+  let status = state.play_state === 'playing' ? 'Playing in pop-out window' : 'Paused in pop-out window';
+  if (!hook.isReady) status = 'Loading pop-out player…';
+  else if (waiting) status = 'Click play in the pop-out window to join playback';
+  popoutPreview.updatePlayback({ status, position: hook.player?.getCurrentTime?.() || 0,
+    duration: hook.player?.getDuration?.() || item?.duration || 0, isLive: !!item?.is_live });
 }
 function sizeRoomPlayer() {
   const element = document.getElementById('player');
@@ -113,6 +126,7 @@ function updateRoom(next) {
   updateComments();
   updateTitle();
   const video = item?.source_type === 'youtube' ? item.source_id : null;
+  updatePopoutPreview();
   if (video !== commentsVideo) {
     commentsVideo = video; comments = null; commentReplies.reset(); updateComments();
     if (video && showComments) void loadComments();
@@ -225,6 +239,8 @@ if (roomId) {
   const element = document.getElementById('player');
   Object.assign(element.dataset, { serverUrl: location.origin, username });
   player = mountHook(VideoPlayer, element, channel);
+  popoutPreview = mountPlayerPreview(document.getElementById('popout-preview'), { prefix: 'popout' });
+  const popoutPreviewTimer = setInterval(updatePopoutPreview, 250);
   popout = createPopout({ element, placeholder: document.getElementById('popout-placeholder'),
     button: document.getElementById('popout-toggle'), report: message,
     changed(active) {
@@ -314,7 +330,7 @@ if (roomId) {
     if (document.getElementById('byob-autoplay-help-dont-show').checked) save(localStorage, 'byob_autoplay_help_dismissed', '1');
   });
   void channel.start();
-  window.addEventListener('pagehide', event => { if (!event.persisted) { popout.destroy(); deployment.stop(); stopTheaterScroll(); rounds.destroy(); statsHook.destroy(); player.destroy(); channel.stop(); } });
+  window.addEventListener('pagehide', event => { if (!event.persisted) { clearInterval(popoutPreviewTimer); popout.destroy(); deployment.stop(); stopTheaterScroll(); rounds.destroy(); statsHook.destroy(); player.destroy(); channel.stop(); } });
 } else if (location.pathname === '/') render(root, views.home());
 else render(root, html`<section class="p-8"><h1>Room not found</h1><a href="/" class="link">Create a room</a></section>`);
 

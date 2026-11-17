@@ -1,3 +1,5 @@
+import { render } from './html.mjs';
+import { autoplayHelp } from './views.mjs';
 import { mountHook } from './hooks.mjs';
 import VideoPlayer from '../../assets/js/hooks/video_player.js';
 
@@ -6,6 +8,14 @@ import VideoPlayer from '../../assets/js/hooks/video_player.js';
 const connect = window.parent !== window && window.parent.__byobMountPlayer;
 if (connect) {
   connect(window, (channel, dataset) => {
+    const help = document.createElement('div');
+    render(help, autoplayHelp());
+    document.body.appendChild(help);
+    document.getElementById('byob-autoplay-help').addEventListener('close', () => {
+      if (document.getElementById('byob-autoplay-help-dont-show').checked) {
+        try { localStorage.setItem('byob_autoplay_help_dismissed', '1'); } catch {}
+      }
+    });
     const element = document.getElementById('player');
     Object.assign(element.dataset, dataset);
     const player = mountHook(VideoPlayer, element, channel);

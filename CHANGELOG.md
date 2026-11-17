@@ -3,6 +3,16 @@
 
 ---
 
+# v7.3.1 (2026-11-17)
+
+- Reuse the external-player preview for pop-out placeholders, including the
+  thumbnail, title, playback status and live timeline.
+- Include click-to-play recovery and autoplay-permission help inside pop-out
+  players, and dismiss recovery controls when direct-video playback starts.
+- Verify the pop-out HTML at its canonical, extensionless Workers Assets URL.
+
+---
+
 # v7.3.0 (2026-11-17)
 
 - Add a compact Pop out control: native video Picture-in-Picture when available,

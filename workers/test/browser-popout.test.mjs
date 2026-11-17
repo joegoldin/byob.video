@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPopout } from '../web/popout.mjs';
 
-function fixture({ native = false, documentPip = false, blocked = false } = {}) {
+function fixture({ native = false, documentPip = false, blocked = false, paused = false } = {}) {
   const events = new Map(), reports = [], mounts = [], changes = [];
-  const video = { readyState: 4, addEventListener: (event, fn) => events.set(event, fn) };
+  const video = { readyState: 4, paused, addEventListener: (event, fn) => events.set(event, fn) };
   const frame = { style: {}, contentWindow: {} };
   const popupEvents = new Map();
   const popup = { closed: false, close() { this.closed = true; popupEvents.get('pagehide')?.(); },
@@ -33,6 +33,13 @@ test('native video PiP keeps the existing player and restores on browser close',
   f.events.get('leavepictureinpicture')();
   assert.equal(f.element.style.visibility, '');
   assert.equal(f.button.textContent, 'Pop out');
+  f.controller.destroy();
+});
+
+test('paused media uses the document fallback so autoplay recovery controls stay visible', async () => {
+  const f = fixture({ native: true, paused: true });
+  await f.controller.toggle();
+  assert.equal(f.frame.src, 'https://byob.video/popout.html');
   f.controller.destroy();
 });
 

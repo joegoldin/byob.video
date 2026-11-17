@@ -26,6 +26,7 @@
  * @returns {object} player interface
  */
 import { LV_EVT } from "../sync/event_names";
+import { mountPlayerPreview } from "../ui/player_preview";
 
 const EXT_POLL_INTERVAL_MS = 2000;
 const STORE_URL_FIREFOX =
@@ -43,12 +44,6 @@ function storeUrl() {
 
 export function create(el, callbacks, opts) {
   const { title, thumbnailUrl, url, hook } = opts;
-
-  const thumbHtml = thumbnailUrl
-    ? `<img src="${thumbnailUrl}" class="w-32 h-20 object-cover rounded opacity-80" />`
-    : `<svg xmlns="http://www.w3.org/2000/svg" class="h-12 w-12 opacity-20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1">
-        <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-      </svg>`;
 
   function render() {
     const installed = hasExtension();
@@ -87,27 +82,17 @@ export function create(el, callbacks, opts) {
       `;
 
     el.innerHTML = `
-      <div class="absolute inset-0 flex flex-col items-center text-base-content/60 px-4 py-6" id="ext-placeholder">
-        <div class="flex-1 flex flex-col items-center justify-center gap-3 min-h-0">
-          ${thumbHtml}
-          <p class="text-sm font-medium text-base-content/70 max-w-md text-center line-clamp-2" title="${title}">${title}</p>
-          <p class="text-xs" id="ext-status">Waiting for external player...</p>
-          <div id="ext-progress-container" class="w-3/4 max-w-md" style="display:none">
-            <div class="relative h-1 rounded bg-base-content/10 overflow-hidden">
-              <div id="ext-progress-fill" class="absolute left-0 top-0 h-full bg-primary rounded transition-all" style="width:0%"></div>
-            </div>
-            <div class="flex justify-between mt-1">
-              <span id="ext-time-current" class="text-xs text-base-content/40 tabular-nums">0:00</span>
-              <span id="ext-time-duration" class="text-xs text-base-content/40 tabular-nums">0:00</span>
-            </div>
-          </div>
-        </div>
+      <div class="player-placeholder absolute inset-0 flex flex-col items-center text-base-content/60 px-4 py-6" id="ext-placeholder">
+        <div data-external-preview class="contents"></div>
         <div class="alert mt-6 w-full max-w-md px-5 py-3 flex flex-row items-center gap-4">
           ${ctaHtml}
         </div>
       </div>
     `;
 
+    mountPlayerPreview(el.querySelector("[data-external-preview]"), {
+      prefix: "ext", title, thumbnailUrl, status: "Waiting for external player...",
+    });
     if (installed) wireOpenBtn();
   }
 

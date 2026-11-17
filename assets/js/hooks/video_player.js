@@ -674,6 +674,10 @@ const VideoPlayer = {
         this._applyRoomRate();
       },
       onStateChange: (stateName, programmatic = false) => {
+        if (stateName === "playing") {
+          this.el.querySelector(".byob-click-to-play")?.remove();
+          this.el.querySelector(".byob-join-ready")?.remove();
+        }
         // Direct controls have exact event ownership; a time window also
         // swallows a real resume immediately after a remote pause.
         if (programmatic) { this.suppression.shouldSuppress?.(stateName); return; }
@@ -1820,6 +1824,15 @@ const VideoPlayer = {
     // retaining the guest cookie/tab identity and the canonical room state.
     reload.addEventListener("click", () => window.location.reload());
     panel.appendChild(reload);
+    const dialog = document.getElementById("byob-autoplay-help");
+    if (dialog) {
+      const help = document.createElement("button");
+      help.type = "button";
+      help.className = "btn btn-ghost btn-sm min-h-11";
+      help.textContent = "Autoplay help";
+      help.addEventListener("click", () => dialog.showModal());
+      panel.appendChild(help);
+    }
     overlay.appendChild(panel);
     this.el.appendChild(overlay);
   },

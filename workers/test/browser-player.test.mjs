@@ -68,7 +68,7 @@ test('native player reconnect and initial seeks retain authoritative playback an
     globalThis.document.createElement = () => video;
     const seeks = [];
     const direct = Object.assign(Object.create(player), {
-      el: { appendChild() {} }, suppression: { isActive: () => true },
+      el: { appendChild() {}, querySelector: () => null }, suppression: { isActive: () => true },
       _roomRate: 2, _signalLoaded() {}, _applyPendingState() {}, _startSeekDetector() {},
       clockSync: { serverNow: () => 3000 },
       reconcile: { setServerState() {}, pauseFor() {} },
@@ -107,7 +107,10 @@ test('native player reconnect and initial seeks retain authoritative playback an
     video.play = () => { video.paused = false; video.dispatchEvent(new Event('play')); return Promise.resolve(); };
     video.pause = () => { if (!video.paused) { video.paused = true; video.dispatchEvent(new Event('pause')); } };
     const controls = seeks.length;
+    let recovered = false;
+    direct.el.querySelector = selector => selector === '.byob-click-to-play' ? { remove: () => { recovered = true; } } : null;
     direct.player.play();
+    assert.equal(recovered, true, 'direct playback must dismiss the click-to-play recovery overlay');
     direct.player.pause();
     assert.equal(seeks.length, controls, 'remote play/pause must not echo');
     await video.play();

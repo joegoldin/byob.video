@@ -32,7 +32,8 @@ export function createPopout({ host = window, element, placeholder, button, moun
     opening = true;
     try {
       const video = element.querySelector('video');
-      if (video?.requestPictureInPicture && host.document.pictureInPictureEnabled && video.readyState > 0) {
+      // Native video PiP cannot display our autoplay-recovery HTML.
+      if (video?.requestPictureInPicture && host.document.pictureInPictureEnabled && video.readyState > 0 && !video.paused) {
         try {
           await video.requestPictureInPicture();
           media = video;
