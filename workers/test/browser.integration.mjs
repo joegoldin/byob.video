@@ -411,6 +411,80 @@ try {
   assert.equal(await alice.evaluate(() => window.__playingMedia === document.querySelector('#player video') && !window.__playingMedia.paused), true);
   await alice.evaluate(() => window.scrollTo(0, 0));
 
+  const popoutSessions = [];
+  contexts[0].on('request', request => { if (new URL(request.url()).pathname.startsWith('/session/')) popoutSessions.push(request.url()); });
+  if (engine === 'chromium') {
+    await alice.evaluate(() => { window.__pipMedia = document.querySelector('#player video'); });
+    await alice.getByRole('button', { name: 'Pop out', exact: true }).click();
+    await alice.waitForFunction(() => document.pictureInPictureElement === window.__pipMedia);
+    assert.equal(await alice.locator('#popout-placeholder').isVisible(), true);
+    assert.equal(await alice.evaluate(() => !window.__pipMedia.paused), true);
+    await alice.locator('#popout-placeholder button').click();
+    await alice.waitForFunction(() => !document.pictureInPictureElement && !document.getElementById('player-sizer').hidden);
+    assert.equal(await alice.evaluate(() => document.querySelector('#player video') === window.__pipMedia), true);
+    console.log('PASS: native video Picture-in-Picture preserves the playing media element');
+
+    // Exercise the native document window with an actual isolated player realm.
+    await alice.evaluate(() => { document.querySelector('#player video').requestPictureInPicture = undefined; });
+    await alice.getByRole('button', { name: 'Pop out', exact: true }).click();
+    await alice.waitForFunction(() => documentPictureInPicture.window?.document.querySelector('iframe')?.contentDocument?.querySelector('video')?.readyState >= 2);
+    await alice.evaluate(() => documentPictureInPicture.window.document.querySelector('iframe').contentDocument.querySelector('video').play());
+    assert.equal(await alice.locator('#popout-placeholder').isVisible(), true);
+    await alice.locator('#popout-placeholder button').click();
+    await alice.waitForFunction(() => document.querySelector('#player video')?.readyState >= 2);
+    await alice.locator('#player video').evaluate(video => video.play());
+    console.log('PASS: native Document Picture-in-Picture player and close recovery');
+  }
+
+  // Force the real popup path even on Chromium, which also supports native PiP.
+  await alice.evaluate(() => {
+    window.__nativePip = document.querySelector('#player video').requestPictureInPicture;
+    document.querySelector('#player video').requestPictureInPicture = undefined;
+    Object.defineProperty(window, 'documentPictureInPicture', { configurable: true, value: undefined });
+  });
+  for (const closeInRoom of [true, false]) {
+    const originalPlayer = await alice.locator('#player').boundingBox();
+    const popupReady = alice.waitForEvent('popup');
+    await alice.getByRole('button', { name: 'Pop out', exact: true }).click();
+    const popup = await popupReady;
+    const frame = popup.frameLocator('iframe');
+    await frame.locator('#player video').waitFor();
+    await frame.locator('#player video').evaluate(video => video.play());
+    await alice.locator('#popout-placeholder').waitFor();
+    const placeholder = await alice.locator('#popout-placeholder').boundingBox();
+    assert.ok(Math.abs(placeholder.width - originalPlayer.width) < 1 && Math.abs(placeholder.height - originalPlayer.height) < 1, 'Placeholder retains the exact original player rectangle');
+    await alice.locator('#theater-toggle').click();
+    const theaterPlaceholder = await alice.locator('#popout-placeholder').boundingBox();
+    assert.ok(Math.abs(theaterPlaceholder.width - alice.viewportSize().width) < 1);
+    assert.ok(Math.abs(theaterPlaceholder.height - alice.viewportSize().height) < 1);
+    await alice.locator('#theater-toggle').click();
+    await alice.setViewportSize({ width: 1100, height: 800 });
+    const resizedPlaceholder = await alice.locator('#popout-placeholder').boundingBox();
+    assert.ok(Math.abs(resizedPlaceholder.width / resizedPlaceholder.height - 16 / 9) < 0.01, 'Resized placeholder keeps the standard video aspect ratio');
+    await alice.setViewportSize({ width: 1280, height: 800 });
+    assert.equal(await alice.locator('#player video').count(), 0, 'Only the pop-out should own a media player');
+    assert.equal(await frame.locator('nav').count(), 0, 'The popup must contain only the player');
+    const popupPlayer = await frame.locator('#player').boundingBox();
+    assert.ok(popupPlayer.width > 300 && popupPlayer.height > 150, 'Player fills the popup');
+    if (closeInRoom) {
+      await alice.screenshot({ path: join(screenshots, 'popout-placeholder.png'), fullPage: true });
+      await popup.screenshot({ path: join(screenshots, 'popout-player.png') });
+    }
+    const before = await frame.locator('video').evaluate(video => video.currentTime);
+    await popup.waitForTimeout(1200);
+    assert.ok(await frame.locator('video').evaluate((video, before) => video.currentTime > before, before), 'Popup video keeps advancing');
+    if (closeInRoom) await alice.locator('#popout-placeholder button').click();
+    else await popup.close();
+    await alice.locator('#player-sizer').waitFor();
+    await alice.waitForFunction(() => document.querySelector('#player video')?.readyState >= 2);
+    await alice.locator('#player video').evaluate(video => video.play());
+    for (const page of [alice, bob]) await page.waitForFunction(() => document.querySelector('#player video')?.playbackRate === 1.5);
+    await alice.evaluate(() => { document.querySelector('#player video').requestPictureInPicture = undefined; });
+  }
+  assert.equal(popoutSessions.length, 0, 'Pop-out views must reuse the existing room session, not join again');
+  assert.ok((await alice.locator('#player').boundingBox()).width > 300, 'Restored player is sized after revealing its container');
+  console.log('PASS: player-only popup playback, same room connection, close control and browser-close recovery');
+
   console.log('PASS: both clients render attributed pause, resume and rate activity');
   bob.once('dialog', dialog => dialog.accept('<img src=x onerror=alert(1)>'));
   await bob.locator('[data-action="rename"]').click();
@@ -687,7 +761,10 @@ try {
   await alice.locator('#url-preview button[value="queue"]').click();
   for (const page of [alice, bob]) await page.waitForFunction(() => document.querySelectorAll('[data-queue-idx]').length === 2);
   await alice.locator('#player video').evaluate(video => video.pause());
-  for (const page of [alice, bob]) await page.waitForFunction(() => document.querySelector('#player video')?.paused);
+  for (const page of [alice, bob]) {
+    try { await page.waitForFunction(() => document.querySelector('#player video')?.paused); }
+    catch (error) { throw new Error(`${error.message}; pause-before-removal: ${JSON.stringify(await Promise.all([alice, bob].map(page => page.evaluate(() => { const video = document.querySelector('#player video'); return { media: video && { paused: video.paused, ended: video.ended, time: video.currentTime, duration: video.duration }, trace: window.__mediaTrace, activity: document.getElementById('activity-panel').textContent }; }))))}`); }
+  }
   assert.equal((await roomState()).play_state, 'paused');
   await bob.locator('[data-queue-idx="0"] [data-action="queue-remove"]').click();
   for (const page of [alice, bob]) {

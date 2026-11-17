@@ -17,11 +17,16 @@ execFileSync(process.execPath, [tailwind, '--input=workers/web/app.css', `--outp
 const options = { entryPoints: [join(root, 'workers/web/app.mjs')], outfile: join(output, 'assets/app.js'), bundle: true, format: 'esm', target: 'es2022', minify: true };
 // Hash a bundle with a fixed ID before embedding the result. This avoids a
 // self-referential hash and detects code changes even without a version bump.
+const popout = await build({ ...options, entryPoints: [join(root, 'workers/web/popout-player.mjs')], outfile: join(output, 'assets/popout-player.js'), write: false });
 const draft = await build({ ...options, write: false, define: { __BYOB_VERSION__: JSON.stringify(version), __BYOB_BUILD_ID__: '"pending"' } });
 const buildId = createHash('sha256').update(draft.outputFiles[0].contents)
   .update(await readFile(join(output, 'assets/app.css')))
-  .update(await readFile(join(root, 'workers/web/index.html'))).digest('hex');
+  .update(await readFile(join(root, 'workers/web/index.html')))
+  .update(popout.outputFiles[0].contents)
+  .update(await readFile(join(root, 'workers/web/popout.html'))).digest('hex');
 await build({ ...options, define: { __BYOB_VERSION__: JSON.stringify(version), __BYOB_BUILD_ID__: JSON.stringify(buildId) } });
+await writeFile(join(output, 'assets/popout-player.js'), popout.outputFiles[0].contents);
+await copyFile(join(root, 'workers/web/popout.html'), join(output, 'popout.html'));
 await writeFile(join(output, 'build.json'), `${JSON.stringify({ version, build: buildId })}\n`);
 await writeFile(join(output, '_headers'), '/build.json\n  Cache-Control: no-store\n');
 await Promise.all([

@@ -2200,7 +2200,7 @@ const VideoPlayer = {
   // timers, so the "I'm now hidden" signal reliably gets out even though
   // subsequent drift reports will be throttled.
   _reportVisibility() {
-    const hidden = !!document.hidden;
+    const hidden = !!document.hidden && !document.pictureInPictureElement;
     if (hidden === this._lastReportedHidden) return;
     this._lastReportedHidden = hidden;
     this.pushEvent(LV_EVT.EV_VIDEO_VISIBILITY, { hidden });
@@ -2272,7 +2272,7 @@ const VideoPlayer = {
       gesture_blocked: gestureBlocked,
       play_state: state || "unstarted",
       playing: state === "playing",
-      hidden: !!document.hidden,
+      hidden: !!document.hidden && !document.pictureInPictureElement,
     });
   },
 
@@ -2417,6 +2417,11 @@ const VideoPlayer = {
     // On mobile (stacked layout), just use 16:9 from width without height capping.
     const sizer = this.el.parentElement;
     const availW = sizer.clientWidth;
+    if (sizer.hasAttribute("data-popout")) {
+      this.el.style.width = availW + "px";
+      this.el.style.height = sizer.clientHeight + "px";
+      return;
+    }
     const isDesktop = window.innerWidth >= 1024; // lg breakpoint
     let w = availW;
     let h = w * 9 / 16;

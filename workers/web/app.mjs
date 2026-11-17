@@ -1,3 +1,4 @@
+import { createPopout } from './popout.mjs';
 import { mountTheaterScroll } from './theater-scroll.mjs';
 import { RoomChannel } from './channel.mjs';
 import { watchDeployment } from './deployment.mjs';
@@ -20,7 +21,7 @@ function theme(value) { document.documentElement.dataset.theme = value; save(loc
 theme(read(localStorage, 'phx:theme', 'dark'));
 window.addEventListener('storage', event => { if (event.key === 'phx:theme') document.documentElement.dataset.theme = event.newValue || 'dark'; });
 const roomId = location.pathname.match(/^\/room\/([a-z0-9]{1,16})\/?$/)?.[1];
-let channel, player, rounds, statsHook, state, preview, previewTimer, previewEpoch = 0, comments, commentsVideo, sidebar = 'queue';
+let channel, player, popout, poppedOut = false, rounds, statsHook, state, preview, previewTimer, previewEpoch = 0, comments, commentsVideo, sidebar = 'queue';
 const browserId = read(localStorage, 'byob_browser_id', crypto.randomUUID());
 save(localStorage, 'byob_browser_id', browserId);
 const usernamePreference = createUsernamePreference();
@@ -61,6 +62,13 @@ function selectVideoTab(tab) {
   }
   updateComments();
 }
+function sizeRoomPlayer() {
+  const element = document.getElementById('player');
+  VideoPlayer._sizePlayer.call({ el: element });
+  const placeholder = document.getElementById('popout-placeholder');
+  placeholder.style.width = element.style.width;
+  placeholder.style.height = element.style.height;
+}
 function toggleTheater() {
   theater = !theater;
   document.getElementById('app').classList.toggle('theater-mode', theater);
@@ -70,6 +78,7 @@ function toggleTheater() {
   button.title = theater ? 'Return to standard layout' : 'Expand player to theater mode';
   updateComments();
   player.hook._sizePlayer();
+  sizeRoomPlayer();
   if (theater) document.getElementById('player-sizer').scrollIntoView({ block: 'start', behavior: 'instant' });
   else window.scrollTo({ top: 0, behavior: 'instant' });
   if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -95,8 +104,12 @@ function updateRoom(next) {
   }
   rounds.update(state.round, channel.session?.user_id);
   const item = state.current_index == null ? null : state.queue[state.current_index];
-  document.getElementById('paused-play-button').hidden = state.play_state !== 'paused' || !['youtube', 'vimeo', 'direct_url'].includes(item?.source_type);
+  document.getElementById('paused-play-button').hidden = poppedOut || state.play_state !== 'paused' || !['youtube', 'vimeo', 'direct_url'].includes(item?.source_type);
   render(document.getElementById('description-panel'), views.descriptionPanel(item));
+  const popoutButton = document.getElementById('popout-toggle');
+  popoutButton.disabled = !item || item.source_type === 'extension_required';
+  if (poppedOut && item?.source_type === 'extension_required') void popout.close().catch(error => message(error.message));
+  popoutButton.title = item?.source_type === 'extension_required' ? 'Extension videos already open in their own player window' : 'Open a player-only window';
   updateComments();
   updateTitle();
   const video = item?.source_type === 'youtube' ? item.source_id : null;
@@ -212,6 +225,24 @@ if (roomId) {
   const element = document.getElementById('player');
   Object.assign(element.dataset, { serverUrl: location.origin, username });
   player = mountHook(VideoPlayer, element, channel);
+  popout = createPopout({ element, placeholder: document.getElementById('popout-placeholder'),
+    button: document.getElementById('popout-toggle'), report: message,
+    changed(active) {
+      poppedOut = active;
+      player.hook._reportVisibility();
+      if (state) updateRoom(state);
+      sizeRoomPlayer();
+    },
+    mount(create) {
+      player.destroy();
+      element.replaceChildren();
+      const dataset = { ...element.dataset };
+      if (channel.session) Object.assign(dataset, { userId: channel.session.user_id, token: channel.session.token });
+      player = create ? create(channel, dataset) : mountHook(VideoPlayer, element, channel);
+      void channel.request('sync:request_state').catch(error => message(error.message));
+    },
+  });
+  window.addEventListener('resize', sizeRoomPlayer);
   rounds = mountRounds(document.getElementById('round-panel'), channel);
   channel.on('session', session => {
     Object.assign(element.dataset, { userId: session.user_id, token: session.token, username });
@@ -283,7 +314,7 @@ if (roomId) {
     if (document.getElementById('byob-autoplay-help-dont-show').checked) save(localStorage, 'byob_autoplay_help_dismissed', '1');
   });
   void channel.start();
-  window.addEventListener('pagehide', event => { if (!event.persisted) { deployment.stop(); stopTheaterScroll(); rounds.destroy(); statsHook.destroy(); player.destroy(); channel.stop(); } });
+  window.addEventListener('pagehide', event => { if (!event.persisted) { popout.destroy(); deployment.stop(); stopTheaterScroll(); rounds.destroy(); statsHook.destroy(); player.destroy(); channel.stop(); } });
 } else if (location.pathname === '/') render(root, views.home());
 else render(root, html`<section class="p-8"><h1>Room not found</h1><a href="/" class="link">Create a room</a></section>`);
 
@@ -304,7 +335,8 @@ root.addEventListener('click', async event => {
     if (action === 'theme') { theme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); return; }
     if (action === 'copy-room') { await navigator.clipboard.writeText(location.href); message('Room link copied.'); return; }
     if (!state) return;
-    if (action === 'theater') toggleTheater();
+    if (action === 'popout') await popout.toggle();
+    else if (action === 'theater') toggleTheater();
     else if (action === 'comments-tab' || action === 'description-tab') selectVideoTab(action.split('-')[0]);
     else if (action === 'settings') {
       render(document.getElementById('settings-content'), views.settingsPanel(state, showComments));

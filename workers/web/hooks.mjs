@@ -20,10 +20,13 @@ export function mountHook(definition, el, channel) {
     if (status.state === 'disconnected') hook.disconnected?.();
   }));
   hook.mounted?.();
+  let destroyed = false;
   return {
     hook,
     update() { hook.updated?.(); },
     destroy() {
+      if (destroyed) return;
+      destroyed = true;
       for (const off of subscriptions) off();
       subscriptions.clear();
       hook.destroyed?.();

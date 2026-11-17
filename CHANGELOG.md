@@ -3,6 +3,17 @@
 
 ---
 
+# v7.3.0 (2026-11-17)
+
+- Add a compact Pop out control: native video Picture-in-Picture when available,
+  native Document Picture-in-Picture for embedded players, and a minimal
+  player-only popup as the fallback.
+- Keep a player-sized placeholder with a “Close pop-out view” control in the
+  room, restore playback when the window closes, and keep the same room
+  connection while switching views.
+
+---
+
 # v7.2.6 (2026-11-11)
 
 - Keep redundant player play/pause reports from broadcasting stale positions to

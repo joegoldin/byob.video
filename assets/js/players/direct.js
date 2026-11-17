@@ -21,7 +21,10 @@ export function create(el, callbacks, opts) {
 
   el.appendChild(video);
 
-  video.addEventListener("loadedmetadata", () => {
+  const events = new AbortController();
+  const listen = (event, callback) => video.addEventListener(event, callback, { signal: events.signal });
+
+  listen("loadedmetadata", () => {
     callbacks.onReady();
   });
 
@@ -38,10 +41,10 @@ export function create(el, callbacks, opts) {
     if (index !== -1) pendingStates.splice(index, 1);
     callbacks.onStateChange(state, programmatic);
   };
-  video.addEventListener("play", () => reportState("playing"));
-  video.addEventListener("pause", () => reportState("paused"));
+  listen("play", () => reportState("playing"));
+  listen("pause", () => reportState("paused"));
 
-  video.addEventListener("seeked", () => {
+  listen("seeked", () => {
     // An older completion can arrive after another seek has started. Keep
     // ownership until the current seek finishes, rather than echoing it.
     if (video.seeking) return;
@@ -54,18 +57,18 @@ export function create(el, callbacks, opts) {
     callbacks.onSeeked(video.currentTime);
   });
 
-  video.addEventListener("ratechange", () => {
+  listen("ratechange", () => {
     callbacks.onPlaybackRateChange?.(video.playbackRate);
   });
 
-  video.addEventListener("ended", () => {
+  listen("ended", () => {
     callbacks.onStateChange("ended");
   });
 
-  return _wrap(video, () => { programmaticSeekStartedAt = performance.now(); }, markState);
+  return _wrap(video, () => { programmaticSeekStartedAt = performance.now(); }, markState, () => events.abort());
 }
 
-function _wrap(video, markSeek, markState) {
+function _wrap(video, markSeek, markState, stopEvents) {
   return {
     raw: video,
 
@@ -84,7 +87,9 @@ function _wrap(video, markSeek, markState) {
       video.currentTime = seconds;
     },
     destroy() {
-      if (!video.paused) markState("paused");
+      // Resetting the source emits native events, including ratechange in Firefox.
+      // They belong to the discarded player and must not become room commands.
+      stopEvents();
       video.pause();
       video.removeAttribute("src");
       video.load();

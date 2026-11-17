@@ -62,6 +62,12 @@ jobs:
           corepack pnpm test:browser
           BYOB_BROWSER=firefox corepack pnpm test:browser
 
+      - name: Pop-out and playback in Chromium and Firefox
+        working-directory: workers
+        run: |
+          corepack pnpm test:browser
+          BYOB_BROWSER=firefox corepack pnpm test:browser
+
   deploy:
     name: Deploy byob.video
     needs: checks

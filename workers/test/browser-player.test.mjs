@@ -14,6 +14,17 @@ test('native player reconnect and initial seeks retain authoritative playback an
     const output = join(temp, 'player.mjs');
     await build({ entryPoints: [fileURLToPath(new URL('../../assets/js/hooks/video_player.js', import.meta.url))], bundle: true, format: 'esm', outfile: output, logLevel: 'silent' });
     const { default: player } = await import(pathToFileURL(output));
+    const visibility = [];
+    const visibleHook = { pushEvent: (event, payload) => visibility.push([event, payload]) };
+    document.hidden = true;
+    player._reportVisibility.call(visibleHook);
+    document.pictureInPictureElement = {};
+    player._reportVisibility.call(visibleHook);
+    player._reportVisibility.call(visibleHook);
+    document.pictureInPictureElement = null;
+    player._reportVisibility.call(visibleHook);
+    assert.deepEqual(visibility.map(([, payload]) => payload.hidden), [true, false, true], 'native PiP remains an active viewer while the room tab is hidden');
+    document.hidden = false;
     for (const native of [true, false]) {
       const events = [];
       const hook = { serverAuthoritativeReconnect: native, clockSync: { stop() {} }, pushEvent: (event, payload) => events.push([event, payload]),

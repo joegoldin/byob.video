@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-const files = new Map(await Promise.all(['index.html', 'assets/app.js', 'assets/app.css', 'build.json'].map(async path => [path, digest(await readFile(new URL(`../dist/${path}`, import.meta.url)))])));
+const files = new Map(await Promise.all(['index.html', 'assets/app.js', 'assets/app.css', 'build.json', 'popout.html', 'assets/popout-player.js'].map(async path => [path, digest(await readFile(new URL(`../dist/${path}`, import.meta.url)))])));
 for (const origin of ['https://byob.video', 'https://www.byob.video']) {
   let verified = false;
   for (let attempt = 0; attempt < 6; attempt++) {
