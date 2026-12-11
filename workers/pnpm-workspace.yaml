@@ -1,5 +1,8 @@
 minimumReleaseAge: 1440
 minimumReleaseAgeStrict: true
+overrides:
+  # Miniflare pins ws; keep the patched version until upgrading Miniflare.
+  miniflare>ws: 8.23.2
 allowBuilds:
   esbuild: true
   workerd: true

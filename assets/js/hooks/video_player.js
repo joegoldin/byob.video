@@ -22,6 +22,8 @@ const PAUSE_ON_LOAD_MAX_ATTEMPTS = 10;
 const VIDEO_CHANGE_RETRY_1_MS = 1000;
 const VIDEO_CHANGE_RETRY_2_MS = 3000;
 const LIVE_DETECTION_INTERVAL_MS = 3000;
+// The provider's playable edge can lag its reported stream duration.
+const YOUTUBE_LIVE_TOLERANCE_SECONDS = 12;
 const PLAYER_STARTUP_TIMEOUT_MS = 10000;
 // How long after we set a rate ourselves to treat incoming rate-change
 // events as our own echo. Generous because YouTube reports the change
@@ -167,7 +169,7 @@ const VideoPlayer = {
     // observed L directly as the next overshoot — no post-seek-window
     // inference, no observation-pending bookkeeping.
     this.handleEvent(LV_EVT.SYNC_SEEK_COMMAND, (data) => {
-      if (!this.player || !this.isReady) return;
+      if (!this.player || !this.isReady || this._isLive) return;
       // Suppress player events during the seek so the iOS PAUSED →
       // BUFFERING → PLAYING flicker doesn't broadcast spurious sync
       // events to the room.
@@ -296,6 +298,7 @@ const VideoPlayer = {
     window.__byobPlaying = false;
     this._hideAutoplayCountdown();
     this._hideSyncingOverlay();
+    this._hideLiveResync();
     this.reconcile.stop();
     clearTimeout(this._startupRecoveryTimer);
     clearTimeout(this._playRetryTimer);
@@ -366,9 +369,8 @@ const VideoPlayer = {
       const position = state.current_time + elapsed * this._roomRate;
       this.expectedPlayState = "playing";
       this.suppression.suppress("playing");
-      // For live content, every player joins at its own live edge —
-      // a server-derived position would knock us off live. Skip the
-      // seek + reconcile entirely; play() lands us at live by default.
+      // Live streams use the provider's edge, not the room's VOD clock.
+      // The seek detector waits for YouTube to expose a playable timeline.
       if (!this._isLive) {
         this._seekTo(position);
         // Show "Joining…" overlay during the initial seek + the
@@ -410,12 +412,13 @@ const VideoPlayer = {
         // _loadingPaused flag tells _onPlayerStateChange to swallow the pause event
         // once the load completes, rather than echoing it to the server.
         this._loadingPaused = true;
-        this.player.loadVideoById({
-          videoId: this.sourceId,
-          startSeconds: state.current_time,
-        });
-        // Pause as soon as YouTube starts loading
+        const load = { videoId: this.sourceId };
+        if (!this._isLive) load.startSeconds = state.current_time;
+        this.player.loadVideoById(load);
+        // A late pause from preloading must not undo a room resume.
+        const generation = this._loadGeneration;
         const pauseOnLoad = () => {
+          if (generation !== this._loadGeneration || this.expectedPlayState !== "paused") return;
           const s = this.player?.getState?.();
           if (s === "playing" || s === "buffering") {
             this._pause();
@@ -440,6 +443,7 @@ const VideoPlayer = {
     clearTimeout(this._playRetryTimer);
     this._playRetryGeneration = (this._playRetryGeneration || 0) + 1;
     this._playerSettled = false;
+    this._loadingPaused = false;
     this._programmaticSeek = null;
     this._endedFired = false;
     this._endedAt = null;
@@ -451,7 +455,11 @@ const VideoPlayer = {
     // this; runtime auto-detection (_sampleLiveStatus) confirms or
     // overrides it from the player's actual duration behavior.
     this._isLive = !!mediaItem?.is_live;
+    if (this._isLive) this.reconcile.stop();
     this._lastDurationSample = null;
+    this._youtubeLiveConfirmed = false;
+    this._youtubeLiveJoined = false;
+    this._hideLiveResync();
     // Tracking the playing item by its server-assigned id (rather
     // than queue index) lets a stale `:ended` from a backgrounded
     // tab whose tick fired post-advance be rejected by the server.
@@ -495,7 +503,7 @@ const VideoPlayer = {
     // the load-at-0-then-seek flash (and keeps the correct position even if
     // the post-load seek is swallowed by autoplay blocking).
     let startSeconds = 0;
-    if (pending && this.clockSync?.isReady?.()) {
+    if (pending && !(sourceType === "youtube" && this._isLive) && this.clockSync?.isReady?.()) {
       const elapsed = pending.play_state === "playing"
         ? (this.clockSync.serverNow() - pending.server_time) / 1000
         : 0;
@@ -921,6 +929,7 @@ const VideoPlayer = {
     // implicitly nuke any overlay child anyway — but be explicit so
     // _loadingHideTimer / _loadingShownAt are cleaned up too.
     this._hideLoadingOverlay();
+    this._hideLiveResync();
     handleYTError(this, event);
   },
 
@@ -963,14 +972,12 @@ const VideoPlayer = {
       ? Math.max(0, this.clockSync.serverNow() - data.server_time) / 1000
       : 0;
     const position = data.time + elapsed * (this._roomRate ?? 1);
-    this._seekTo(position);
+    if (!this._isLive) this._seekTo(position);
     this._play();
-    this.reconcile.setServerState(
-      data.time,
-      data.server_time,
-      this.clockSync
-    );
-    this.reconcile.start();
+    if (!this._isLive) {
+      this.reconcile.setServerState(data.time, data.server_time, this.clockSync);
+      this.reconcile.start();
+    }
     // Another user started playback. If autoplay is blocked in THIS tab
     // (e.g. user just arrived and hasn't interacted yet), the _play()
     // call above silently fails and we get a black player with no way
@@ -1241,6 +1248,7 @@ const VideoPlayer = {
   },
 
   _onQueueEnded() {
+    this._hideLiveResync();
     clearTimeout(this._startupRecoveryTimer);
     clearTimeout(this._playRetryTimer);
     this._loadGeneration = (this._loadGeneration || 0) + 1;
@@ -1265,7 +1273,11 @@ const VideoPlayer = {
   // pushing) or a peer (apply locally so we drop into / out of
   // skip-sync mode in lockstep).
   _onServerLiveStatus(data) {
-    const next = !!data?.is_live;
+    if (data.item_id && data.item_id !== this._currentItemId) return;
+    this._setLiveStatus(data.is_live);
+  },
+
+  _setLiveStatus(next) {
     if (next === this._isLive) return;
     this._isLive = next;
     if (next) {
@@ -1276,6 +1288,9 @@ const VideoPlayer = {
       this._endedFired = false;
       this._endedAt = null;
     } else {
+      this._youtubeLiveConfirmed = false;
+      this._hideLiveResync();
+      this._seekDetectorNeedsBaseline = true;
       // Switched out of live (broadcast ended → became a VOD with
       // a finite duration). Re-engage reconcile only if we're
       // currently playing, mirroring the path _applyPendingState
@@ -1319,8 +1334,14 @@ const VideoPlayer = {
         }
       }
     } else if (this.sourceType === "youtube" || this.sourceType === "vimeo") {
-      const dur = this.player.getDuration?.();
-      if (typeof dur !== "number" || isNaN(dur)) return;
+      const youtube = this.sourceType === "youtube";
+      if (youtube && this.player.reportsLive()) {
+        this._lastDurationSample = null;
+        this._reportDetectedLive(true);
+        return;
+      }
+      const dur = youtube ? this.player.getLiveEdge() : this.player.getDuration?.();
+      if (!Number.isFinite(dur) || dur <= 0) return;
 
       const now = performance.now();
       const prev = this._lastDurationSample;
@@ -1344,19 +1365,60 @@ const VideoPlayer = {
       }
     }
 
-    if (detected !== null && detected !== this._isLive) {
-      this._isLive = detected;
-      this.pushEvent(LV_EVT.EV_VIDEO_LIVE_STATUS, { is_live: detected });
-      if (detected) {
-        // Stop fighting the live edge.
-        this.reconcile.stop();
-        this._endedFired = false;
-        this._endedAt = null;
-      }
-      // The server broadcast will round-trip back as LIVE_STATUS
-      // and _onServerLiveStatus will re-engage reconcile for the
-      // VOD case if we're playing — no need to do it here.
+    if (detected !== null) this._reportDetectedLive(detected);
+  },
+
+  _reportDetectedLive(detected) {
+    if (this.sourceType === "youtube") this._youtubeLiveConfirmed = detected;
+    if (detected === this._isLive) return;
+    this._setLiveStatus(detected);
+    this.pushEvent(LV_EVT.EV_VIDEO_LIVE_STATUS, { is_live: detected, item_id: this._currentItemId });
+  },
+
+  _updateYouTubeLiveEdge() {
+    // A /live/ URL can also point to a completed recording. Do not seek
+    // that recording to its end before the player confirms it is live.
+    if (!this._youtubeLiveConfirmed || this._embedBlocked) return;
+    const state = this.player.getState();
+    if (state !== "playing" && state !== "paused") return;
+    const edge = this.player.getLiveEdge();
+    const position = this.player.getCurrentTime();
+    if (edge === null || !Number.isFinite(position)) return;
+    const behind = edge - position > YOUTUBE_LIVE_TOLERANCE_SECONDS;
+
+    if (!this._youtubeLiveJoined) {
+      if (state !== "playing" || this.expectedPlayState === "paused") return;
+      this._youtubeLiveJoined = true;
+      if (behind) this._seekYouTubeLiveEdge(edge, state);
+      return;
     }
+
+    if (!behind) {
+      this._hideLiveResync();
+    } else if (!this._liveResyncButton) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "byob-live-resync btn btn-sm absolute top-14 right-2 z-10 min-h-9 border-0 bg-red-700 text-white hover:bg-red-800 focus-visible:outline-white";
+      button.textContent = "Resync to live";
+      button.addEventListener("click", () => {
+        const edge = this.player.getLiveEdge();
+        if (edge !== null) this._seekYouTubeLiveEdge(edge, this.player.getState());
+      });
+      this._liveResyncButton = button;
+      this.el.appendChild(button);
+    }
+  },
+
+  _seekYouTubeLiveEdge(edge, state) {
+    // A DVR seek is local. Swallow the pause/play events YouTube can emit
+    // while seeking, without changing whether the room is playing.
+    this.suppression.suppress(state === "paused" ? "paused" : "playing");
+    this.player.seek(edge);
+  },
+
+  _hideLiveResync() {
+    this._liveResyncButton?.remove();
+    this._liveResyncButton = null;
   },
 
   _onReadyCount(data) {
@@ -1517,7 +1579,11 @@ const VideoPlayer = {
       // don't broadcast — every player is at its own live position.
       // The ended-detection block below also no-ops for live since
       // duration grows with wall clock and pos never reaches dur.
+      if (this.sourceType === "youtube" && this.isReady && !this._youtubeLiveConfirmed && this.player.reportsLive?.()) {
+        this._reportDetectedLive(true);
+      }
       if (this._isLive) {
+        if (this.sourceType === "youtube" && this.isReady) this._updateYouTubeLiveEdge();
         this.lastKnownPosition = this._getCurrentTime();
         return;
       }
@@ -1700,7 +1766,7 @@ const VideoPlayer = {
     this._lastSkippedUUID = null;
     if (this.sponsorCheckInterval) clearInterval(this.sponsorCheckInterval);
     this.sponsorCheckInterval = setInterval(() => {
-      if (!this.player || this.sponsorSegments.length === 0) return;
+      if (!this.player || this._isLive || this.sponsorSegments.length === 0) return;
       const pos = this._getCurrentTime();
       this._lastSkippedUUID = SponsorBlock.checkSponsorSkip(
         pos,
@@ -1887,6 +1953,7 @@ const VideoPlayer = {
   },
 
   _seekTo(seconds) {
+    if (this.sourceType === "youtube" && this._isLive) return;
     this._programmaticSeek = { position: seconds, issuedAt: performance.now() };
     this.player?.seek?.(seconds);
   },

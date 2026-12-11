@@ -3,6 +3,14 @@
 
 ---
 
+# v7.4.0 (2026-12-10)
+
+- Join YouTube live streams at the live edge instead of the room’s saved timestamp.
+- Show a red “Resync to live” button after rewinding. Returning to live only
+  moves your own player.
+
+---
+
 # v7.3.1 (2026-11-17)
 
 - Reuse the external-player preview for pop-out placeholders, including the

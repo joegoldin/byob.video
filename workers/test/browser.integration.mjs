@@ -206,6 +206,96 @@ try {
     mediaCheck.getByRole('button', { name: 'Reload player', exact: true }).press('Enter'),
   ]);
   console.log(`PASS: keyboard-accessible buffering/black-player recovery stays local; screenshots: ${recoveryScreenshots}`);
+  const liveFixture = await build({ stdin: { contents: `export { default as hook } from './assets/js/hooks/video_player.js'; export { create } from './assets/js/players/youtube.js';`, resolveDir: fileURLToPath(new URL('../../', import.meta.url)) }, bundle: true, format: 'iife', globalName: 'LiveFixture', write: false });
+  await mediaCheck.addScriptTag({ content: liveFixture.outputFiles[0].text });
+  await mediaCheck.addStyleTag({ url: `${origin}/assets/app.css` });
+  await mediaCheck.evaluate(async () => {
+    const el = document.createElement('div');
+    el.id = 'live-fixture';
+    el.style.cssText = 'position:relative;width:min(100%,640px);aspect-ratio:16/9;background:black;';
+    document.body.append(el);
+    const fixture = window.liveFixture = { seeks: [], reports: [], loads: [], duration: 0, position: 0, state: 1, videoId: 'previous', live: false };
+    window.YT = { Player() {} };
+    const player = await LiveFixture.create(el, { onLoadStart() {}, onReady() {} }, {
+      videoId: 'stream', shouldPlay: true, startSeconds: 0,
+      reuse: {
+        loadVideoById: args => fixture.loads.push(args),
+        getVideoData: () => ({ video_id: fixture.videoId, isLive: fixture.live }),
+        getDuration: () => fixture.duration,
+        getCurrentTime: () => fixture.position,
+        getPlayerState: () => fixture.state,
+        seekTo(target) { fixture.seeks.push(target); fixture.position = target - 3; },
+        playVideo() { fixture.state = 1; },
+      },
+    });
+    const hook = fixture.hook = Object.assign(Object.create(LiveFixture.hook), {
+      el, player, isReady: true, sourceType: 'youtube', _currentItemId: 'stream-item',
+      _isLive: true, expectedPlayState: 'playing', userId: 'local',
+      clockSync: { isReady: () => true, serverNow: () => 2000 },
+      reconcile: { stop() {}, start() {}, setServerState() {}, pauseFor() {} }, suppression: { suppress() {} },
+      _retryPlayOrShowOverlay() {}, pushEvent: (...args) => fixture.reports.push(args),
+    });
+    // Use the real polling callback, but advance it at specific iframe states.
+    const nativeInterval = window.setInterval;
+    try {
+      window.setInterval = (fn, ms) => { if (ms === 500) fixture.tick = fn; };
+      hook._startSeekDetector();
+    } finally { window.setInterval = nativeInterval; }
+    fixture.tick();
+    fixture.duration = 900;
+    fixture.live = true;
+    fixture.tick(); // Still the wrong video in the reused iframe.
+    fixture.videoId = 'stream';
+    fixture.live = false;
+    fixture.duration = 0;
+    fixture.tick(); // Correct video, but not yet seekable.
+  });
+  assert.deepEqual(await mediaCheck.evaluate(() => liveFixture.loads), [{ videoId: 'stream' }]);
+  assert.deepEqual(await mediaCheck.evaluate(() => liveFixture.seeks), []);
+  const resync = mediaCheck.getByRole('button', { name: 'Resync to live' });
+  await mediaCheck.evaluate(() => {
+    liveFixture.duration = 900;
+    liveFixture.tick(); // A /live/ URL alone is not enough to jump to the end.
+  });
+  assert.deepEqual(await mediaCheck.evaluate(() => liveFixture.seeks), []);
+  await mediaCheck.evaluate(() => {
+    const { hook } = liveFixture;
+    hook._onServerLiveStatus({ item_id: 'stream-item', is_live: false });
+    // A watch URL without YouTube's optional live flag is identified by the
+    // growing duration after playback starts.
+    hook._lastDurationSample = { dur: 897, at: performance.now() - 3000 };
+    hook._sampleLiveStatus();
+    liveFixture.tick();
+  });
+  assert.deepEqual(await mediaCheck.evaluate(() => liveFixture.seeks), [900]);
+  assert.equal(await resync.count(), 0);
+  await mediaCheck.evaluate(() => {
+    liveFixture.position = 30;
+    liveFixture.duration = 920;
+    liveFixture.tick();
+    liveFixture.hook._onSyncPlay({ user_id: 'peer', time: 0, server_time: 1000 });
+    liveFixture.tick();
+  });
+  await resync.waitFor({ state: 'visible' });
+  assert.deepEqual(await mediaCheck.evaluate(() => liveFixture.seeks), [900], 'DVR rewind must survive remote resume');
+  const videoBox = await mediaCheck.locator('#live-fixture').boundingBox();
+  const buttonBox = await resync.boundingBox();
+  assert.ok(buttonBox.x > videoBox.x + videoBox.width / 2 && buttonBox.x + buttonBox.width < videoBox.x + videoBox.width);
+  assert.ok(buttonBox.y > videoBox.y && buttonBox.y + buttonBox.height < videoBox.y + videoBox.height / 2);
+  assert.notEqual(await resync.evaluate(button => getComputedStyle(button).backgroundColor), 'rgba(0, 0, 0, 0)');
+  await mediaCheck.locator('#live-fixture').screenshot({ path: join(recoveryScreenshots, 'live-resync.png') });
+  await mediaCheck.evaluate(() => { liveFixture.duration = 925; });
+  await resync.press('Enter');
+  await mediaCheck.evaluate(() => liveFixture.tick());
+  assert.equal(await resync.count(), 0);
+  assert.deepEqual(await mediaCheck.evaluate(() => liveFixture.seeks), [900, 925], 'resync must use the latest live edge');
+  assert.deepEqual(await mediaCheck.evaluate(() => liveFixture.reports), [['video:live_status', { is_live: true, item_id: 'stream-item' }]], 'local DVR controls must not send room seeks');
+  await mediaCheck.evaluate(() => { liveFixture.position = 50; liveFixture.tick(); });
+  await resync.waitFor();
+  await mediaCheck.evaluate(() => liveFixture.hook._onServerLiveStatus({ item_id: 'stream-item', is_live: false }));
+  assert.equal(await resync.count(), 0, 'a stream that became a recording must lose the live control');
+  await mediaCheck.locator('#live-fixture').evaluate(el => el.remove());
+  console.log('PASS: YouTube iframe fixture joins the live edge and keyboard-operable DVR resync stays local');
   const previewFixture = await build({ stdin: { contents: `export { create } from './assets/js/players/extension.js'; export { mountPlayerPreview } from './assets/js/ui/player_preview.js';`, resolveDir: fileURLToPath(new URL('../../', import.meta.url)) }, bundle: true, format: 'iife', globalName: 'PreviewFixture', write: false });
   await mediaCheck.addScriptTag({ content: previewFixture.outputFiles[0].text });
   await mediaCheck.evaluate(() => {

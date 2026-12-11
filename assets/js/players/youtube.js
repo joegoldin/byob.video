@@ -31,7 +31,7 @@ export async function create(el, callbacks, opts) {
     } else {
       reuse.cueVideoById({ videoId, ...start });
     }
-    const wrapped = _wrap(reuse);
+    const wrapped = _wrap(reuse, videoId);
     callbacks.onReady(wrapped);
     return wrapped;
   }
@@ -67,7 +67,7 @@ export async function create(el, callbacks, opts) {
             iframe.style.height = "100%";
             iframe.allow = "autoplay; encrypted-media; picture-in-picture";
           }
-          const wrapped = _wrap(rawPlayer);
+          const wrapped = _wrap(rawPlayer, videoId);
           // Pass the wrapped player to the hook so it can assign `this.player`
           // BEFORE _applyPendingState runs and tries to seek/play.
           callbacks.onReady(wrapped);
@@ -85,7 +85,13 @@ export async function create(el, callbacks, opts) {
   });
 }
 
-function _wrap(rawPlayer) {
+function _wrap(rawPlayer, videoId) {
+  // A reused iframe can still expose the previous video's data while loading.
+  const videoData = () => {
+    const data = rawPlayer.getVideoData?.();
+    return data?.video_id === videoId ? data : null;
+  };
+
   return {
     // Expose raw player for YT-specific operations (cueVideoById, getPlayerState, etc.)
     raw: rawPlayer,
@@ -107,6 +113,17 @@ function _wrap(rawPlayer) {
     },
     getDuration() {
       return rawPlayer.getDuration ? rawPlayer.getDuration() : 0;
+    },
+    reportsLive() {
+      // This field is optional; the hook falls back to duration growth.
+      return videoData()?.isLive === true;
+    },
+    getLiveEdge() {
+      if (rawPlayer.getVideoData && !videoData()) return null;
+      // On live videos, getDuration() is elapsed stream time, not a VOD
+      // length. Seeking to that end lets YouTube clamp to its playable edge.
+      const duration = rawPlayer.getDuration?.();
+      return Number.isFinite(duration) && duration > 0 ? duration : null;
     },
     setPlaybackRate(rate) {
       if (rawPlayer.setPlaybackRate) rawPlayer.setPlaybackRate(rate);
