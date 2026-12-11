@@ -1384,7 +1384,7 @@ const VideoPlayer = {
     const edge = this.player.getLiveEdge();
     const position = this.player.getCurrentTime();
     if (edge === null || !Number.isFinite(position)) return;
-    const behind = edge - position > YOUTUBE_LIVE_TOLERANCE_SECONDS;
+    const behind = !this.player.isAtLiveHead() && edge - position > YOUTUBE_LIVE_TOLERANCE_SECONDS;
 
     if (!this._youtubeLiveJoined) {
       if (state !== "playing" || this.expectedPlayState === "paused") return;

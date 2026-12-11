@@ -3,6 +3,12 @@
 
 ---
 
+# v7.4.1 (2026-12-10)
+
+- Hide “Resync to live” when YouTube reports that you’re already watching live.
+
+---
+
 # v7.4.0 (2026-12-10)
 
 - Join YouTube live streams at the live edge instead of the room’s saved timestamp.

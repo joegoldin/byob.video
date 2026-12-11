@@ -214,11 +214,12 @@ try {
     el.id = 'live-fixture';
     el.style.cssText = 'position:relative;width:min(100%,640px);aspect-ratio:16/9;background:black;';
     document.body.append(el);
-    const fixture = window.liveFixture = { seeks: [], reports: [], loads: [], duration: 0, position: 0, state: 1, videoId: 'previous', live: false };
+    const fixture = window.liveFixture = { seeks: [], reports: [], loads: [], duration: 0, position: 0, state: 1, videoId: 'previous', live: false, playerInfo: {} };
     window.YT = { Player() {} };
     const player = await LiveFixture.create(el, { onLoadStart() {}, onReady() {} }, {
       videoId: 'stream', shouldPlay: true, startSeconds: 0,
       reuse: {
+        playerInfo: fixture.playerInfo,
         loadVideoById: args => fixture.loads.push(args),
         getVideoData: () => ({ video_id: fixture.videoId, isLive: fixture.live }),
         getDuration: () => fixture.duration,
@@ -290,7 +291,26 @@ try {
   assert.equal(await resync.count(), 0);
   assert.deepEqual(await mediaCheck.evaluate(() => liveFixture.seeks), [900, 925], 'resync must use the latest live edge');
   assert.deepEqual(await mediaCheck.evaluate(() => liveFixture.reports), [['video:live_status', { is_live: true, item_id: 'stream-item' }]], 'local DVR controls must not send room seeks');
-  await mediaCheck.evaluate(() => { liveFixture.position = 50; liveFixture.tick(); });
+  await mediaCheck.evaluate(() => {
+    liveFixture.playerInfo.progressState = { isAtLiveHead: false };
+    liveFixture.position = 50;
+    liveFixture.tick();
+  });
+  await resync.waitFor();
+  await mediaCheck.evaluate(() => {
+    // The native Live control can report a playable live edge even though
+    // elapsed stream duration is still far ahead of the playhead.
+    liveFixture.position = liveFixture.duration - 26;
+    liveFixture.playerInfo.progressState = { isAtLiveHead: true };
+    liveFixture.tick();
+    liveFixture.tick();
+  });
+  assert.equal(await resync.count(), 0, 'YouTube’s native live state must override the raw duration gap');
+  await mediaCheck.evaluate(() => {
+    liveFixture.playerInfo.progressState = { isAtLiveHead: false };
+    liveFixture.position -= 60;
+    liveFixture.tick();
+  });
   await resync.waitFor();
   await mediaCheck.evaluate(() => liveFixture.hook._onServerLiveStatus({ item_id: 'stream-item', is_live: false }));
   assert.equal(await resync.count(), 0, 'a stream that became a recording must lose the live control');

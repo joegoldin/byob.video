@@ -118,6 +118,11 @@ function _wrap(rawPlayer, videoId) {
       // This field is optional; the hook falls back to duration growth.
       return videoData()?.isLive === true;
     },
+    isAtLiveHead() {
+      // The widget sends the native Live indicator in its progress-state
+      // cache, but the IFrame API does not document a getter for it.
+      return !!videoData() && rawPlayer.playerInfo?.progressState?.isAtLiveHead === true;
+    },
     getLiveEdge() {
       if (rawPlayer.getVideoData && !videoData()) return null;
       // On live videos, getDuration() is elapsed stream time, not a VOD
